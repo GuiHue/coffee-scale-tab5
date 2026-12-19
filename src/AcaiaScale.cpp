@@ -51,12 +51,6 @@ static BLERemoteCharacteristic* writeChar  = nullptr;
 static BLERemoteCharacteristic* notifyChar = nullptr;
 static bool                     writeWithResponse = false;
 
-static bool isBookooName(const String& n) {
-  String s = n;
-  s.toUpperCase();
-  return s.startsWith("BOOKOO");
-}
-
 static bool isAcaiaName(const String& n) {
   String s = n;
   s.toUpperCase();
@@ -69,7 +63,7 @@ class AdvCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
     if (!dev.haveName()) return;
     String name = dev.getName().c_str();
-    if (!isAcaiaName(name) && !isBookooName(name)) return;
+    if (!isAcaiaName(name) && !bookoo::isBookooName(name.c_str())) return;
     String addr = dev.getAddress().toString().c_str();
     scale.onAdvertised(name, addr, dev.getRSSI(), &dev);
   }

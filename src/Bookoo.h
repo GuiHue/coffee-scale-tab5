@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // BOOKOO Themis Ultra protocol: frame decoding and command encoding, without any
-// Bluetooth code so it can be tested on a computer (see test/test_logic).
+// Bluetooth code so it can be tested on a computer (see test/test_bookoo).
 // Official description:
 // https://github.com/BooKooCode/OpenSource/blob/main/bookoo_ultra_scale/protocols.md
 //
@@ -40,6 +40,9 @@ struct Reading {
   float grams;
   int   battery;   // percent, -1 = not valid in this frame
 };
+
+// True for advertised names like "BOOKOO_SC_U 123456".
+bool isBookooName(const char* name);
 
 void encodeCommand(uint8_t out[COMMAND_LEN], uint8_t cmd, uint8_t d1 = 0, uint8_t d2 = 0);
 

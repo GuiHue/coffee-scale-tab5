@@ -109,6 +109,66 @@ static void test_commands() {
   encodeCommand(b, CMD_TIMER_RESET); TEST_ASSERT_EQUAL_HEX8_ARRAY(reset, b, COMMAND_LEN);
 }
 
+static void test_command_with_data_bytes() {
+  uint8_t b[COMMAND_LEN];
+  const uint8_t beep3[] = {0x03, 0x0A, 0x02, 0x00, 0x03, 0x08};
+  encodeCommand(b, 0x02, 0x00, 0x03);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(beep3, b, COMMAND_LEN);
+}
+
+static void test_negative_sign_as_flag_01() {
+  uint8_t f[FRAME_LEN];
+  makeFrame(f, 7, 0x01);
+  TEST_ASSERT_TRUE(parser.feed(f, FRAME_LEN, r));
+  TEST_ASSERT_EQUAL_FLOAT(-0.07f, r.grams);
+}
+
+static void test_wrong_product_is_ignored() {
+  uint8_t f[FRAME_LEN];
+  makeFrame(f, 1000, '+');
+  f[0] = 0x04;
+  f[FRAME_LEN - 1] ^= 0x03 ^ 0x04;   // checksum is right, only the product differs
+  TEST_ASSERT_FALSE(parser.feed(f, FRAME_LEN, r));
+}
+
+static void test_damaged_frame_does_not_hide_the_next() {
+  uint8_t f[2 * FRAME_LEN];
+  makeFrame(f, 900, '+');
+  makeFrame(f + FRAME_LEN, 700, '+');
+  f[FRAME_LEN - 1] ^= 0x55;
+  TEST_ASSERT_TRUE(parser.feed(f, sizeof(f), r));
+  TEST_ASSERT_EQUAL_FLOAT(7.0f, r.grams);
+}
+
+static void test_long_stream_split_at_changing_points() {
+  uint8_t f[FRAME_LEN];
+  int got = 0;
+  for (int i = 0; i < 1000; i++) {
+    makeFrame(f, i * 10, '+');
+    size_t cut = 1 + i % (FRAME_LEN - 1);
+    got += parser.feed(f, cut, r);
+    got += parser.feed(f + cut, FRAME_LEN - cut, r);
+  }
+  TEST_ASSERT_EQUAL(1000, got);
+  TEST_ASSERT_EQUAL_FLOAT(99.9f, r.grams);
+}
+
+static void test_reads_on_after_oversized_data() {
+  uint8_t big[500];
+  memset(big, 0xAA, sizeof(big));
+  TEST_ASSERT_FALSE(parser.feed(big, sizeof(big), r));
+  TEST_ASSERT_TRUE(parser.feed(ZERO, FRAME_LEN, r));   // without a reset
+}
+
+static void test_name_detection() {
+  TEST_ASSERT_TRUE(isBookooName("BOOKOO_SC_U 123456"));
+  TEST_ASSERT_TRUE(isBookooName("bookoo_sc"));
+  TEST_ASSERT_TRUE(isBookooName("BOOKOO"));
+  TEST_ASSERT_FALSE(isBookooName("BOOK"));
+  TEST_ASSERT_FALSE(isBookooName("LUNAR-2B41"));
+  TEST_ASSERT_FALSE(isBookooName(""));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_recorded_frames);
@@ -121,5 +181,12 @@ int main() {
   RUN_TEST(test_other_frame_types_are_not_weight);
   RUN_TEST(test_endless_garbage_does_not_overflow);
   RUN_TEST(test_commands);
+  RUN_TEST(test_command_with_data_bytes);
+  RUN_TEST(test_negative_sign_as_flag_01);
+  RUN_TEST(test_wrong_product_is_ignored);
+  RUN_TEST(test_damaged_frame_does_not_hide_the_next);
+  RUN_TEST(test_long_stream_split_at_changing_points);
+  RUN_TEST(test_reads_on_after_oversized_data);
+  RUN_TEST(test_name_detection);
   return UNITY_END();
 }

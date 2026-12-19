@@ -1,4 +1,5 @@
 #include "Bookoo.h"
+#include <cctype>
 #include <cstring>
 
 namespace bookoo {
@@ -11,6 +12,13 @@ static uint8_t xorSum(const uint8_t* p, size_t n) {
   uint8_t x = 0;
   for (size_t i = 0; i < n; i++) x ^= p[i];
   return x;
+}
+
+bool isBookooName(const char* name) {
+  for (const char* p = "BOOKOO"; *p; p++, name++) {
+    if (toupper((unsigned char)*name) != *p) return false;
+  }
+  return true;
 }
 
 void encodeCommand(uint8_t out[COMMAND_LEN], uint8_t cmd, uint8_t d1, uint8_t d2) {
