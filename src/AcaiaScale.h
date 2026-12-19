@@ -2,7 +2,9 @@
 #include <Arduino.h>
 #include <vector>
 
-// BLE driver for Acaia scales (Lunar, Pearl S, Pyxis, ...).
+// BLE driver for Acaia scales (Lunar, Pearl S, Pyxis, ...) and the
+// BOOKOO Themis Ultra. The brand is detected from the advertised name and
+// the GATT services found after connecting.
 // Runs its own FreeRTOS task: scanning, connecting, heartbeat and
 // automatic reconnect as soon as the scale is switched on again.
 
@@ -11,8 +13,10 @@ enum class ScaleState : uint8_t {
   Searching,     // scanning for the paired scale
   Connecting,
   Connected,     // connected and receiving weight
-  Discovering,   // setup mode: listing all nearby Acaia scales
+  Discovering,   // setup mode: listing all nearby supported scales
 };
+
+enum class ScaleBrand : uint8_t { Unknown, Acaia, Bookoo };
 
 struct FoundScale {
   String  name;
@@ -44,13 +48,14 @@ class AcaiaScale {
   bool       connected() const { return state_ == ScaleState::Connected; }
   String     connectedName();
   String     connectedAddress();
+  ScaleBrand brand() const { return brand_; }
 
   // Latest weight. Returns true when a new reading arrived since last call.
   bool  poll(float& grams, uint32_t& atMs);
   float weight() const { return weight_; }
   int   battery() const { return battery_; }   // -1 = unknown
   uint32_t lastPacketMs() const { return lastPacketMs_; }
-  // Connected and weight readings are arriving (the Lunar sends ~10 per second).
+  // Connected and weight readings are arriving (Lunar and Themis Ultra send ~10 per second).
   bool  weightFresh() const { return connected() && millis() - weightMs_ < 1500; }
 
   // Internal (called from BLE callbacks)
@@ -67,6 +72,9 @@ class AcaiaScale {
   void sendIdent();
   void handleMessage(const uint8_t* msg, size_t len);
   void decodeWeight(const uint8_t* p, size_t len);
+  void onNotifyBookoo(const uint8_t* data, size_t len);
+  void sendBookoo(uint8_t cmd, uint8_t d1 = 0, uint8_t d2 = 0);
+  void subscribe();
 
   enum Cmd : uint8_t { CMD_TARE, CMD_TSTART, CMD_TSTOP, CMD_TRESET, CMD_DISCONNECT };
 
@@ -76,6 +84,7 @@ class AcaiaScale {
   volatile bool   discoveryMode_ = false;
   volatile bool   linkLost_ = false;
   volatile bool   bleReady_ = false;
+  volatile ScaleBrand brand_ = ScaleBrand::Unknown;
   String          target_;
   String          connName_, connAddr_;
   std::vector<FoundScale> found_;

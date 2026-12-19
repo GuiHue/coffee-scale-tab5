@@ -21,6 +21,22 @@ static BLEUUID NEW_NOTIFY ("49535343-1e4d-4bd9-ba61-23c647249616");
 static BLEUUID OLD_SERVICE("00001820-0000-1000-8000-00805f9b34fb");
 static BLEUUID OLD_CHAR   ("00002a80-0000-1000-8000-00805f9b34fb");
 
+// --- BOOKOO Themis Ultra -------------------------------------------------------
+// Official protocol: github.com/BooKooCode/OpenSource/bookoo_ultra_scale/protocols.md
+// Commands (6 bytes): 03 0A <cmd> <d1> <d2> <xor>.  Notifications (20 bytes):
+// 03 0B <ms:24> <unit> <wsign> <g*100:24> <fsign> <flow*100:16> <bat%> ... <xor>.
+static BLEUUID BKO_SERVICE((uint16_t)0x0FFE);
+static BLEUUID BKO_WRITE  ((uint16_t)0xFF12);
+static BLEUUID BKO_NOTIFY ((uint16_t)0xFF11);
+static constexpr uint8_t BKO_PRODUCT   = 0x03;
+static constexpr uint8_t BKO_CMD       = 0x0A;
+static constexpr uint8_t BKO_WEIGHT    = 0x0B;
+static constexpr size_t  BKO_FRAME     = 20;
+static constexpr uint8_t BKO_TARE      = 0x01;
+static constexpr uint8_t BKO_TSTART    = 0x04;   // timer cmds only act in timing / ratio mode
+static constexpr uint8_t BKO_TSTOP     = 0x05;
+static constexpr uint8_t BKO_TRESET    = 0x06;
+
 static constexpr uint8_t HDR1 = 0xEF, HDR2 = 0xDD;
 static constexpr uint8_t MSG_HEARTBEAT = 0x00;
 static constexpr uint8_t MSG_TARE      = 0x04;
@@ -44,6 +60,12 @@ static BLERemoteCharacteristic* writeChar  = nullptr;
 static BLERemoteCharacteristic* notifyChar = nullptr;
 static bool                     writeWithResponse = false;
 
+static bool isBookooName(const String& n) {
+  String s = n;
+  s.toUpperCase();
+  return s.startsWith("BOOKOO");
+}
+
 static bool isAcaiaName(const String& n) {
   String s = n;
   s.toUpperCase();
@@ -56,7 +78,7 @@ class AdvCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
     if (!dev.haveName()) return;
     String name = dev.getName().c_str();
-    if (!isAcaiaName(name)) return;
+    if (!isAcaiaName(name) && !isBookooName(name)) return;
     String addr = dev.getAddress().toString().c_str();
     scale.onAdvertised(name, addr, dev.getRSSI(), &dev);
   }
@@ -160,6 +182,7 @@ void AcaiaScale::onDisconnected() { linkLost_ = true; }
 
 void AcaiaScale::onNotify(const uint8_t* data, size_t len) {
   lastPacketMs_ = millis();
+  if (brand_ == ScaleBrand::Bookoo) { onNotifyBookoo(data, len); return; }
   // Append to the reassembly buffer (messages may be split / concatenated).
   if (rxLen_ + len > sizeof(rx_)) rxLen_ = 0;
   memcpy(rx_ + rxLen_, data, len);
@@ -189,6 +212,43 @@ void AcaiaScale::onNotify(const uint8_t* data, size_t len) {
     memmove(rx_, rx_ + pos, rxLen_ - pos);
     rxLen_ -= pos;
   }
+}
+
+// Themis Ultra: fixed 20-byte frames, normally one per notification. Reassemble
+// anyway and resync on the product byte + XOR checksum.
+void AcaiaScale::onNotifyBookoo(const uint8_t* data, size_t len) {
+  if (rxLen_ + len > sizeof(rx_)) rxLen_ = 0;
+  memcpy(rx_ + rxLen_, data, len);
+  rxLen_ += len;
+
+  size_t pos = 0;
+  while (rxLen_ - pos >= BKO_FRAME) {
+    const uint8_t* f = rx_ + pos;
+    uint8_t x = 0;
+    for (size_t i = 0; i < BKO_FRAME - 1; i++) x ^= f[i];
+    if (f[0] != BKO_PRODUCT || x != f[BKO_FRAME - 1]) { pos++; continue; }
+    if (f[1] == BKO_WEIGHT) {
+      int32_t g100 = ((int32_t)f[7] << 16) | ((int32_t)f[8] << 8) | f[9];
+      float w = g100 / 100.0f;
+      if (f[6] == '-' || f[6] == 0x01) w = -w;   // sign byte: ASCII '-' (some firmware: 1)
+      weight_ = w;
+      weightMs_ = millis();
+      newWeight_ = true;
+      if (f[13] <= 100) battery_ = f[13];
+    }
+    // other types (0C firmware, 0D auto-mode events, 0F powder weight) are ignored for now
+    pos += BKO_FRAME;
+  }
+  if (pos > 0) {
+    memmove(rx_, rx_ + pos, rxLen_ - pos);
+    rxLen_ -= pos;
+  }
+}
+
+void AcaiaScale::sendBookoo(uint8_t cmd, uint8_t d1, uint8_t d2) {
+  uint8_t b[6] = {BKO_PRODUCT, BKO_CMD, cmd, d1, d2, 0};
+  for (int i = 0; i < 5; i++) b[5] ^= b[i];
+  sendRaw(b, sizeof(b));
 }
 
 void AcaiaScale::decodeWeight(const uint8_t* p, size_t len) {
@@ -263,15 +323,23 @@ bool AcaiaScale::connectTo(void* advDev) {
     return false;
   }
 
-  BLERemoteService* svc = client->getService(NEW_SERVICE);
-  if (svc) {
+  BLERemoteService* svc = nullptr;
+  brand_ = ScaleBrand::Unknown;
+  if ((svc = client->getService(BKO_SERVICE))) {
+    brand_ = ScaleBrand::Bookoo;
+    writeChar  = svc->getCharacteristic(BKO_WRITE);
+    notifyChar = svc->getCharacteristic(BKO_NOTIFY);
+  } else if ((svc = client->getService(NEW_SERVICE))) {
+    brand_ = ScaleBrand::Acaia;
     writeChar  = svc->getCharacteristic(NEW_WRITE);
     notifyChar = svc->getCharacteristic(NEW_NOTIFY);
   } else if ((svc = client->getService(OLD_SERVICE))) {
+    brand_ = ScaleBrand::Acaia;
     writeChar = notifyChar = svc->getCharacteristic(OLD_CHAR);
   }
   if (!writeChar || !notifyChar) {
-    log_w("Acaia service not found");
+    log_w("no supported scale service found");
+    brand_ = ScaleBrand::Unknown;
     client->disconnect();
     return false;
   }
@@ -283,12 +351,24 @@ bool AcaiaScale::connectTo(void* advDev) {
   connAddr_ = dev->getAddress().toString().c_str();
   UNLOCK();
 
+  Serial.printf("[BLE] connected to %s (%s)\n", connName_.c_str(),
+                brand_ == ScaleBrand::Bookoo ? "BOOKOO" : "Acaia");
   delay(250);   // give the scale a moment after subscribing before identifying
-  sendIdent();
+  subscribe();
   lastPacketMs_ = weightMs_ = connectedMs_ = millis();
   reidents_ = 0;
   state_ = ScaleState::Connected;
   return true;
+}
+
+// (Re)start the weight stream. Acaia needs an ident + notification request;
+// the Themis Ultra streams as soon as the CCCD is set, so re-register instead.
+void AcaiaScale::subscribe() {
+  if (brand_ == ScaleBrand::Bookoo) {
+    if (notifyChar && notifyChar->canNotify()) notifyChar->registerForNotify(notifyCb);
+  } else {
+    sendIdent();
+  }
 }
 
 void AcaiaScale::sendIdent() {
@@ -384,6 +464,7 @@ void AcaiaScale::taskLoop() {
       if (client->isConnected()) client->disconnect();
       writeChar = notifyChar = nullptr;
       state_ = ScaleState::Searching;
+      brand_ = ScaleBrand::Unknown;
       battery_ = -1;
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
@@ -392,14 +473,22 @@ void AcaiaScale::taskLoop() {
     uint8_t cmd;
     while (xQueueReceive(CMDQ, &cmd, 0) == pdTRUE) {
       switch (cmd) {
-        case CMD_TARE: {
-          uint8_t z[17] = {0};
-          sendMessage(MSG_TARE, z, sizeof(z));
+        case CMD_TARE:
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TARE); break; }
+          { uint8_t z[17] = {0}; sendMessage(MSG_TARE, z, sizeof(z)); }
           break;
-        }
-        case CMD_TSTART: { uint8_t p[] = {0, 0}; sendMessage(MSG_TIMER, p, 2); break; }
-        case CMD_TRESET: { uint8_t p[] = {0, 1}; sendMessage(MSG_TIMER, p, 2); break; }
-        case CMD_TSTOP:  { uint8_t p[] = {0, 2}; sendMessage(MSG_TIMER, p, 2); break; }
+        case CMD_TSTART:
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TSTART); break; }
+          { uint8_t p[] = {0, 0}; sendMessage(MSG_TIMER, p, 2); }
+          break;
+        case CMD_TRESET:
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TRESET); break; }
+          { uint8_t p[] = {0, 1}; sendMessage(MSG_TIMER, p, 2); }
+          break;
+        case CMD_TSTOP:
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TSTOP); break; }
+          { uint8_t p[] = {0, 2}; sendMessage(MSG_TIMER, p, 2); }
+          break;
         case CMD_DISCONNECT:
           client->disconnect();
           linkLost_ = true;
@@ -408,7 +497,7 @@ void AcaiaScale::taskLoop() {
     }
 
     uint32_t now = millis();
-    if (now - lastHeartbeat > HEARTBEAT_MS) {
+    if (brand_ == ScaleBrand::Acaia && now - lastHeartbeat > HEARTBEAT_MS) {
       uint8_t hb[] = {2, 0};
       sendMessage(MSG_HEARTBEAT, hb, sizeof(hb));
       lastHeartbeat = now;
@@ -422,9 +511,9 @@ void AcaiaScale::taskLoop() {
       linkLost_ = true;
     } else if (now - lastIdent > (gotWeight ? REIDENT_MS : FIRST_WEIGHT_MS) &&
                noWeight > (gotWeight ? REIDENT_MS : FIRST_WEIGHT_MS)) {
-      Serial.printf("[BLE] no weight for %lu ms (last packet %lu ms ago), sending ident again\n",
+      Serial.printf("[BLE] no weight for %lu ms (last packet %lu ms ago), re-subscribing\n",
                     (unsigned long)noWeight, (unsigned long)(now - lastPacketMs_));
-      sendIdent();
+      subscribe();
       lastIdent = now;
       reidents_++;
     }
