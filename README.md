@@ -87,7 +87,7 @@ web page lets you browse and download every shot from your phone or computer.
 | | |
 |---|---|
 | **Display** | [M5Stack Tab5](https://docs.m5stack.com/en/core/Tab5) (ESP32‑P4 with an ESP32‑C6 radio chip). The optional battery pack is supported. |
-| **Scale** | Acaia Lunar (2021 and older models), Pearl / Pearl S, Pyxis, or another Acaia scale with Bluetooth; or a BOOKOO Themis Ultra (tested with firmware v3). The Tab5 detects the brand by itself. |
+| **Scale** | Acaia Lunar (2021 and older models), Pearl / Pearl S, Pyxis, or another Acaia scale with Bluetooth; or a BOOKOO Themis Ultra (tested with firmware v3 and v4). The Tab5 detects the brand by itself. |
 | **microSD card** | Optional, FAT32. It is needed for the shot history and SD backups; everything else works without it. |
 | **USB‑C cable** | For the first installation. Later updates can go over Wi‑Fi. |
 
@@ -379,8 +379,8 @@ of all bytes before it.
   (2 bytes), beep level, flow smoothing, `00`, XOR. Multi‑byte values are big endian. Frames with a
   wrong checksum are dropped.
 
-BOOKOO documents the same weight frame and these commands for scale firmware v3 and v4. Only v3 has
-been tested so far.
+BOOKOO documents the same weight frame and these commands for scale firmware v3 and v4, and both
+have been tested.
 
 The scale starts the Bluetooth MTU exchange itself, which the BLE client in Arduino‑ESP32 3.3.7
 mistakes for a failed connection. `tools/patch_ble_mtu.py` applies the
