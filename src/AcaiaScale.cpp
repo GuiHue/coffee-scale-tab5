@@ -21,21 +21,12 @@ static BLEUUID NEW_NOTIFY ("49535343-1e4d-4bd9-ba61-23c647249616");
 static BLEUUID OLD_SERVICE("00001820-0000-1000-8000-00805f9b34fb");
 static BLEUUID OLD_CHAR   ("00002a80-0000-1000-8000-00805f9b34fb");
 
-// --- BOOKOO Themis Ultra -------------------------------------------------------
-// Official protocol: github.com/BooKooCode/OpenSource/bookoo_ultra_scale/protocols.md
-// Commands (6 bytes): 03 0A <cmd> <d1> <d2> <xor>.  Notifications (20 bytes):
-// 03 0B <ms:24> <unit> <wsign> <g*100:24> <fsign> <flow*100:16> <bat%> ... <xor>.
-static BLEUUID BKO_SERVICE((uint16_t)0x0FFE);
-static BLEUUID BKO_WRITE  ((uint16_t)0xFF12);
-static BLEUUID BKO_NOTIFY ((uint16_t)0xFF11);
-static constexpr uint8_t BKO_PRODUCT   = 0x03;
-static constexpr uint8_t BKO_CMD       = 0x0A;
-static constexpr uint8_t BKO_WEIGHT    = 0x0B;
-static constexpr size_t  BKO_FRAME     = 20;
-static constexpr uint8_t BKO_TARE      = 0x01;
-static constexpr uint8_t BKO_TSTART    = 0x04;   // timer cmds only act in timing / ratio mode
-static constexpr uint8_t BKO_TSTOP     = 0x05;
-static constexpr uint8_t BKO_TRESET    = 0x06;
+// --- BOOKOO Themis Ultra BLE protocol ------------------------------------------
+// Frames and commands are handled in Bookoo.h. The scale streams weight (~10 per
+// second) as soon as notifications are enabled: no identification, no heartbeat.
+static BLEUUID BKO_SERVICE(bookoo::SERVICE_UUID);
+static BLEUUID BKO_WRITE  (bookoo::WRITE_UUID);
+static BLEUUID BKO_NOTIFY (bookoo::NOTIFY_UUID);
 
 static constexpr uint8_t HDR1 = 0xEF, HDR2 = 0xDD;
 static constexpr uint8_t MSG_HEARTBEAT = 0x00;
@@ -214,40 +205,18 @@ void AcaiaScale::onNotify(const uint8_t* data, size_t len) {
   }
 }
 
-// Themis Ultra: fixed 20-byte frames, normally one per notification. Reassemble
-// anyway and resync on the product byte + XOR checksum.
 void AcaiaScale::onNotifyBookoo(const uint8_t* data, size_t len) {
-  if (rxLen_ + len > sizeof(rx_)) rxLen_ = 0;
-  memcpy(rx_ + rxLen_, data, len);
-  rxLen_ += len;
-
-  size_t pos = 0;
-  while (rxLen_ - pos >= BKO_FRAME) {
-    const uint8_t* f = rx_ + pos;
-    uint8_t x = 0;
-    for (size_t i = 0; i < BKO_FRAME - 1; i++) x ^= f[i];
-    if (f[0] != BKO_PRODUCT || x != f[BKO_FRAME - 1]) { pos++; continue; }
-    if (f[1] == BKO_WEIGHT) {
-      int32_t g100 = ((int32_t)f[7] << 16) | ((int32_t)f[8] << 8) | f[9];
-      float w = g100 / 100.0f;
-      if (f[6] == '-' || f[6] == 0x01) w = -w;   // sign byte: ASCII '-' (some firmware: 1)
-      weight_ = w;
-      weightMs_ = millis();
-      newWeight_ = true;
-      if (f[13] <= 100) battery_ = f[13];
-    }
-    // other types (0C firmware, 0D auto-mode events, 0F powder weight) are ignored for now
-    pos += BKO_FRAME;
-  }
-  if (pos > 0) {
-    memmove(rx_, rx_ + pos, rxLen_ - pos);
-    rxLen_ -= pos;
-  }
+  bookoo::Reading r;
+  if (!bookoo_.feed(data, len, r)) return;
+  weight_ = r.grams;
+  weightMs_ = millis();
+  newWeight_ = true;
+  if (r.battery >= 0) battery_ = r.battery;
 }
 
-void AcaiaScale::sendBookoo(uint8_t cmd, uint8_t d1, uint8_t d2) {
-  uint8_t b[6] = {BKO_PRODUCT, BKO_CMD, cmd, d1, d2, 0};
-  for (int i = 0; i < 5; i++) b[5] ^= b[i];
+void AcaiaScale::sendBookoo(uint8_t cmd) {
+  uint8_t b[bookoo::COMMAND_LEN];
+  bookoo::encodeCommand(b, cmd);
   sendRaw(b, sizeof(b));
 }
 
@@ -345,6 +314,7 @@ bool AcaiaScale::connectTo(void* advDev) {
   }
   writeWithResponse = !writeChar->canWriteNoResponse();
   rxLen_ = 0;   // before notifications can arrive
+  bookoo_.reset();
   if (notifyChar->canNotify()) notifyChar->registerForNotify(notifyCb);
   LOCK();
   connName_ = dev->getName().c_str();
@@ -474,19 +444,19 @@ void AcaiaScale::taskLoop() {
     while (xQueueReceive(CMDQ, &cmd, 0) == pdTRUE) {
       switch (cmd) {
         case CMD_TARE:
-          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TARE); break; }
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(bookoo::CMD_TARE); break; }
           { uint8_t z[17] = {0}; sendMessage(MSG_TARE, z, sizeof(z)); }
           break;
         case CMD_TSTART:
-          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TSTART); break; }
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(bookoo::CMD_TIMER_START); break; }
           { uint8_t p[] = {0, 0}; sendMessage(MSG_TIMER, p, 2); }
           break;
         case CMD_TRESET:
-          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TRESET); break; }
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(bookoo::CMD_TIMER_RESET); break; }
           { uint8_t p[] = {0, 1}; sendMessage(MSG_TIMER, p, 2); }
           break;
         case CMD_TSTOP:
-          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(BKO_TSTOP); break; }
+          if (brand_ == ScaleBrand::Bookoo) { sendBookoo(bookoo::CMD_TIMER_STOP); break; }
           { uint8_t p[] = {0, 2}; sendMessage(MSG_TIMER, p, 2); }
           break;
         case CMD_DISCONNECT:

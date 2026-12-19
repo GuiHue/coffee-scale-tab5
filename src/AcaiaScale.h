@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <vector>
+#include "Bookoo.h"
 #include "Elapsed.h"
 
 // BLE driver for Acaia scales (Lunar, Pearl S, Pyxis, ...) and the
@@ -76,7 +77,7 @@ class AcaiaScale {
   void handleMessage(const uint8_t* msg, size_t len);
   void decodeWeight(const uint8_t* p, size_t len);
   void onNotifyBookoo(const uint8_t* data, size_t len);
-  void sendBookoo(uint8_t cmd, uint8_t d1 = 0, uint8_t d2 = 0);
+  void sendBookoo(uint8_t cmd);
   void subscribe();
 
   enum Cmd : uint8_t { CMD_TARE, CMD_TSTART, CMD_TSTOP, CMD_TRESET, CMD_DISCONNECT };
@@ -101,8 +102,9 @@ class AcaiaScale {
   uint32_t          connectedMs_ = 0;
   int               reidents_ = 0;
 
-  uint8_t  rx_[128];
+  uint8_t  rx_[128];   // Acaia reassembly buffer
   size_t   rxLen_ = 0;
+  bookoo::Parser bookoo_;
 };
 
 extern AcaiaScale scale;
