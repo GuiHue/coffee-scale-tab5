@@ -394,6 +394,7 @@ void AcaiaScale::taskLoop() {
 
   uint32_t lastHeartbeat = 0;
   uint32_t lastIdent = 0;
+  const char* dropReason = nullptr;   // set when this side ends the connection
 
   for (;;) {
     // ---------------- not connected: discover / search ----------------
@@ -431,6 +432,10 @@ void AcaiaScale::taskLoop() {
 
     // ---------------- connected ----------------
     if (linkLost_ || !client->isConnected() || discoveryMode_) {
+      Serial.printf("[BLE] disconnected after %lu s: %s\n",
+                    (unsigned long)(elapsedMs(millis(), connectedMs_) / 1000),
+                    discoveryMode_ ? "searching for scales" : dropReason ? dropReason : "link lost or scale off");
+      dropReason = nullptr;
       if (client->isConnected()) client->disconnect();
       writeChar = notifyChar = nullptr;
       state_ = ScaleState::Searching;
@@ -460,6 +465,7 @@ void AcaiaScale::taskLoop() {
           { uint8_t p[] = {0, 2}; sendMessage(MSG_TIMER, p, 2); }
           break;
         case CMD_DISCONNECT:
+          dropReason = "requested";
           client->disconnect();
           linkLost_ = true;
           break;
@@ -477,6 +483,7 @@ void AcaiaScale::taskLoop() {
     if (noWeight > LINK_DEAD_MS) {
       Serial.printf("[BLE] no weight for %lu s (last packet %lu ms ago, %d re-idents), reconnecting\n",
                     (unsigned long)(noWeight / 1000), (unsigned long)elapsedMs(now, lastPacketMs_), reidents_);
+      dropReason = "no weight";
       client->disconnect();
       linkLost_ = true;
     } else if (now - lastIdent > (gotWeight ? REIDENT_MS : FIRST_WEIGHT_MS) &&
